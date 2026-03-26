@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="pt">
+<head>
+<meta charset="UTF-8">
+<title>Buraco Negro — D3</title>
+<script src="https://d3js.org/d3.v7.min.js"></script>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; }
+  body { background: #000; overflow: hidden; font-family: 'Courier New', monospace; cursor: crosshair; }
+  #scene { display: block; }
+  #zoom-hint {
+    position: fixed; bottom: 20px; right: 20px;
+    color: rgba(255,255,255,0.25); font-size: 11px;
+    font-family: 'Courier New', monospace; pointer-events: none;
+  }
+</style>
+</head>
+<body>
+<svg id="scene"></svg>
+<div id="zoom-hint">zoom: <span id="zoom-level">1.0×</span></div>
+
+<script>
+const planetas = [
+  { id: 0, nome: "Mercúrio",   cor: "#b5b5b5", r: 8,  x: -320, y: -110 },
+  { id: 1, nome: "Vênus",      cor: "#e8c97a", r: 13, x:  260, y:  160 },
+  { id: 2, nome: "Terra",      cor: "#40ACFF", r: 14, x: -200, y:  220 },
+  { id: 3, nome: "Marte",      cor: "#c1440e", r: 10, x:  340, y: -180 },
+  { id: 4, nome: "Júpiter",    cor: "#c88b3a", r: 28, x: -380, y:   80 },
+  { id: 5, nome: "Saturno",    cor: "#e4d191", r: 24, x:  120, y: -280 },
+  { id: 6, nome: "Urano",      cor: "#7de8e8", r: 18, x: -100, y:  300 },
+  { id: 7, nome: "Netuno",     cor: "#4b70dd", r: 17, x:  400, y:   60 },
+  { id: 8, nome: "Plutão",     cor: "#a08060", r: 6,  x: -440, y: -200 },
+  { id: 9, nome: "Kepler-16b", cor: "#a060ff", r: 20, x:  200, y: -320 },
+];
+planetas.forEach(p => { p.engolido = false; p.dragging = false; });
+
+const BH_SVG_W = 789;
+const BH_SVG_H = 315;
+const BH_R = 148;
+
+const W = window.innerWidth, H = window.innerHeight;
+const cx = W / 2, cy = H / 2;
+
+const svg = d3.select("#scene").attr("width", W).attr("height", H);
+const root = svg.append("g").attr("transform", `translate(${cx},${cy})`);
+
+const defs = svg.append("defs");
+
+const gf = defs.append("filter").attr("id","glow");
+gf.append("feGaussianBlur").attr("stdDeviation","5").attr("result","blur");
+const m1 = gf.append("feMerge");
+m1.append("feMergeNode").attr("in","blur");
+m1.append("feMergeNode").attr("in","SourceGraphic");
+
+const starsData = Array.from({length:260}, () => ({
+  x: (Math.random()-0.5)*W*2.5,
+  y: (Math.random()-0.5)*H*2.5,
+  r: Math.random()*1.2+0.3,
+  o: Math.random()*0.7+0.2
+}));
+
+root.append("g").selectAll("circle").data(starsData).join("circle")
+  .attr("cx", d=>d.x).attr("cy", d=>d.y)
+  .attr("fill", d=>`rgba(255,255,255,${d.o})`)
+  .attr("r", 0)
+  .transition().duration((_,i) => 600+i*4)
+  .attr("r", d=>d.r);
+
+const bhGroup = root.append("g").attr("opacity", 0);
+bhGroup.append("image")
+  .attr("href", "blackhole.svg")
+  .attr("width",  BH_SVG_W)
+  .attr("height", BH_SVG_H)
+  .attr("x", -BH_SVG_W / 2)
+  .attr("y", -BH_SVG_H / 2);
+
+bhGroup.transition().duration(1200).attr("opacity", 1);
+
+const pg = root.append("g");
+
+const grupos = pg.selectAll("g").data(planetas, d=>d.id).join("g")
+  .attr("transform", d=>`translate(${d.x},${d.y})`)
+  .style("cursor","grab");
+
+grupos.append("circle")
+  .attr("class","corpo")
+  .attr("r", 0)
+  .attr("fill", d=>d.cor)
+  .attr("stroke", d=>d3.color(d.cor).darker(1))
+  .attr("stroke-width", 1)
+  .attr("filter","url(#glow)")
+  .transition().delay((_,i)=>400+i*100).duration(600)
+  .attr("r", d=>d.r);
+
+grupos.filter(d=>d.nome==="Saturno").append("ellipse")
+  .attr("class","anel-saturno")
+  .attr("rx",38).attr("ry",10)
+  .attr("fill","none")
+  .attr("stroke","rgba(228,209,145,0.6)")
+  .attr("stroke-width",5);
+
+grupos.append("text")
+  .attr("class","label-planeta")
+  .attr("x", 0)
+  .attr("y", d=>-d.r-10)
+  .attr("text-anchor","middle")
+  .attr("fill","rgba(255,255,255,0.6)")
+  .attr("font-size","10px")
+  .attr("font-family","Courier New, monospace")
+  .attr("pointer-events","none")
+  .text(d=>d.nome);
+
+const drag = d3.drag()
+  .container(root.node())
+  .on("start", function(event, d) {
+    if (d.engolido) return;
+    d.dragging = true;
+    d3.select(this).style("cursor","grabbing").raise();
+  })
+  .on("drag", function(event, d) {
+    if (d.engolido) return;
+    d.x = event.x;
+    d.y = event.y;
+    renderPlaneta(d3.select(this), d);
+  })
+  .on("end", function(event, d) {
+    d.dragging = false;
+    if (!d.engolido) d3.select(this).style("cursor","grab");
+  });
+
+grupos.call(drag);
+
+const zoom = d3.zoom().scaleExtent([0.3, 4])
+  .on("zoom", event => {
+    const t = event.transform;
+    root.attr("transform", `translate(${cx + t.x}, ${cy + t.y}) scale(${t.k})`);
+    d3.select("#zoom-level").text(t.k.toFixed(1)+"×");
+  });
+
+svg.call(zoom);
+
+function renderPlaneta(sel, d) {
+  const dist = Math.sqrt(d.x*d.x + d.y*d.y);
+  const angDeg = Math.atan2(d.y, d.x) * 180 / Math.PI;
+
+  const SPAGHETTI_START = 230;
+  let stretch = dist < SPAGHETTI_START ? (SPAGHETTI_START - dist) / 150 : 0;
+  let sx = 1 + stretch * 2;
+  let sy = Math.max(0.05, 1 - stretch * 0.6);
+
+  const SHRINK_ZONE = BH_R * 0.4;
+  if (dist < SHRINK_ZONE) {
+    const s = 1 - (SHRINK_ZONE - dist) / SHRINK_ZONE * 0.85;
+    sx *= s;
+    sy *= s;
+  }
+
+  if (dist < 8 && !d.engolido) {
+    d.engolido = true;
+    d.dragging = false;
+    sel.transition().duration(300)
+      .attr("opacity", 0)
+      .on("end", () => sel.style("display","none"));
+    return;
+  }
+
+  const opacity = Math.min(1, Math.max(0, (dist - 8) / 50));
+
+  sel.attr("transform",
+    `translate(${d.x},${d.y}) rotate(${angDeg}) scale(${sx},${sy})`
+  ).attr("opacity", opacity);
+
+  if (dist < 220) {
+    const t = 1 - dist / 220;
+    const b = d3.color(d.cor);
+    sel.select(".corpo").attr("fill",
+      `rgb(${Math.min(255,Math.round(b.r+t*80))},` +
+      `${Math.max(0,Math.round(b.g-t*60))},` +
+      `${Math.max(0,Math.round(b.b-t*80))})`
+    );
+  } else {
+    sel.select(".corpo").attr("fill", d.cor);
+  }
+
+  sel.select(".label-planeta")
+    .attr("y", -d.r - 10)
+    .attr("transform", `rotate(${-angDeg}) scale(${1/sx},${1/sy})`)
+    .attr("opacity", Math.min(1, (dist-80)/60));
+}
+
+function tick() {
+  planetas.forEach((d, i) => {
+    if (!d.dragging || d.engolido) return;
+    renderPlaneta(d3.select(grupos.nodes()[i]), d);
+  });
+  requestAnimationFrame(tick);
+}
+tick();
+</script>
+</body>
+</html>
